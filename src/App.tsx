@@ -8,6 +8,31 @@ import {
 } from 'lucide-react';
 import './index.css';
 
+interface SpeechRecognitionErrorEvent {
+  error: string;
+}
+
+interface SpeechRecognitionResultEvent {
+  results: {
+    [index: number]: {
+      [index: number]: {
+        transcript: string;
+      };
+    };
+  };
+}
+
+interface SpeechRecognitionInstance {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onstart: () => void;
+  onerror: (e: SpeechRecognitionErrorEvent) => void;
+  onend: () => void;
+  onresult: (event: SpeechRecognitionResultEvent) => void;
+  start: () => void;
+}
+
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  BRAND VECTOR LOGO (Voxla Icon)
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -200,15 +225,18 @@ const Waveform = ({ isSpeaking }: { isSpeaking: boolean }) => {
   const [heights, setHeights] = useState<number[]>(Array(36).fill(12));
 
   useEffect(() => {
-    let interval: any;
-    if (isSpeaking) {
-      interval = setInterval(() => {
-        setHeights(Array(36).fill(0).map(() => Math.floor(Math.random() * 85) + 15));
-      }, 70);
-    } else {
-      setHeights(Array(36).fill(12));
+    if (!isSpeaking) {
+      return;
     }
-    return () => clearInterval(interval);
+    const interval = setInterval(() => {
+      setHeights(Array(36).fill(0).map(() => Math.floor(Math.random() * 85) + 15));
+    }, 70);
+    return () => {
+      clearInterval(interval);
+      setTimeout(() => {
+        setHeights(Array(36).fill(12));
+      }, 0);
+    };
   }, [isSpeaking]);
 
   return (
@@ -224,13 +252,83 @@ const Waveform = ({ isSpeaking }: { isSpeaking: boolean }) => {
   );
 };
 
+// ── Helper functions moved outside component to avoid hook dependency issues ──
+const getWordLength = (inputText: string, startIndex: number): number => {
+  let i = startIndex;
+  const stopChars = [' ', '\n', '\t', '.', ',', '!', '?', ';', ':', '"', '\'', '(', ')', '[', ']', '{', '}', '-', '_', '،', '؛', '؟'];
+  while (i < inputText.length && !stopChars.includes(inputText[i])) {
+    i++;
+  }
+  return Math.max(1, i - startIndex);
+};
+
+const getChunks = (inputText: string): string[] => {
+  const cleanText = inputText.trim();
+  if (!cleanText) return [];
+
+  // Split by sentence terminators
+  const splitRegex = /[^.!?،؟;\n]+[.!?،؟;\n]*/g;
+  const sentences = cleanText.match(splitRegex) || [cleanText];
+  
+  const finalChunks: string[] = [];
+  
+  sentences.forEach(sentence => {
+    const words = sentence.split(/\s+/).filter(w => w.length > 0);
+    if (words.length <= 22) {
+      finalChunks.push(sentence.trim());
+    } else {
+      // If block has no punctuation or is too long, subdivide into 18-word chunks
+      for (let i = 0; i < words.length; i += 18) {
+        const chunkWords = words.slice(i, i + 18);
+        finalChunks.push(chunkWords.join(' '));
+      }
+    }
+  });
+
+  return finalChunks.filter(c => c.length > 0);
+};
+
+const applyArabicOptimization = (inputText: string, optimizeArabic: boolean): string => {
+  if (!optimizeArabic) return inputText;
+  
+  let t = inputText;
+  t = t.replace(/\bبدي\b/g, "بِدِّى");
+  t = t.replace(/\bشو\b/g, "شُو");
+  t = t.replace(/\bعشان\b/g, "عَشَان");
+  t = t.replace(/\bمش\b/g, "مِش");
+  t = t.replace(/\bليش\b/g, "لِيش");
+  t = t.replace(/\bهيك\b/g, "هِيْك");
+  t = t.replace(/\bوين\b/g, "وِين");
+  t = t.replace(/\bشلون\b/g, "شْلُون");
+  t = t.replace(/\bكتير\b/g, "كْتِير");
+  t = t.replace(/\bهاد\b/g, "هَاد");
+  t = t.replace(/\bهادا\b/g, "هَادَا");
+  t = t.replace(/\bهادي\b/g, "هَادِي");
+  t = t.replace(/\bيعني\b/g, "يَعْنِي");
+  t = t.replace(/\bشوفت\b/g, "شُوفِت");
+  t = t.replace(/\bكيف\b/g, "كِيف");
+  t = t.replace(/\bأنا\b/g, "أَنَا");
+  t = t.replace(/\bإلي\b/g, "إِلِي");
+  t = t.replace(/\bإلك\b/g, "إِلَك");
+  t = t.replace(/\bفي\b/g, "فِي");
+  t = t.replace(/\bعلى\b/g, "عَلَى");
+  
+  return t;
+};
+
 export default function App() {
   // ── Text States ──
   const [text, setText] = useState<string>(PRESET_TEXTS[1].text);
   const [isEditing, setIsEditing] = useState<boolean>(true);
   
   // ── Theme State ──
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('voxla-theme');
+      if (saved === 'light' || saved === 'dark') return saved;
+    }
+    return 'dark';
+  });
   
   // ── Speech Synthesis States ──
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
@@ -276,26 +374,18 @@ export default function App() {
   const isPlayingRef = useRef<boolean>(false);
   const isPausedRef = useRef<boolean>(false);
 
-  // ── Load theme preference ──
+  // ── Sync Theme Effect ──
   useEffect(() => {
-    const savedTheme = localStorage.getItem('voxla-theme') as 'dark' | 'light' || 'dark';
-    setTheme(savedTheme);
-    if (savedTheme === 'light') {
+    if (theme === 'light') {
       document.body.classList.add('light-mode');
     } else {
       document.body.classList.remove('light-mode');
     }
-  }, []);
+    localStorage.setItem('voxla-theme', theme);
+  }, [theme]);
 
   const toggleTheme = () => {
-    const nextTheme = theme === 'dark' ? 'light' : 'dark';
-    setTheme(nextTheme);
-    localStorage.setItem('voxla-theme', nextTheme);
-    if (nextTheme === 'light') {
-      document.body.classList.add('light-mode');
-    } else {
-      document.body.classList.remove('light-mode');
-    }
+    setTheme(prev => prev === 'dark' ? 'light' : 'dark');
   };
 
   // ── Load available system voices ──
@@ -315,77 +405,23 @@ export default function App() {
   }, [selectedVoiceName]);
 
   useEffect(() => {
-    loadVoices();
+    const timer = setTimeout(() => {
+      loadVoices();
+    }, 0);
     if (typeof window !== 'undefined' && window.speechSynthesis && window.speechSynthesis.onvoiceschanged !== undefined) {
       window.speechSynthesis.onvoiceschanged = loadVoices;
     }
+    return () => {
+      clearTimeout(timer);
+      if (typeof window !== 'undefined' && window.speechSynthesis) {
+        window.speechSynthesis.onvoiceschanged = null;
+      }
+    };
   }, [loadVoices]);
 
-  // ── Word Boundary Parsing Helper ──
-  const getWordLength = (inputText: string, startIndex: number) => {
-    let i = startIndex;
-    const stopChars = [' ', '\n', '\t', '.', ',', '!', '?', ';', ':', '"', '\'', '(', ')', '[', ']', '{', '}', '-', '_', '،', '؛', '؟'];
-    while (i < inputText.length && !stopChars.includes(inputText[i])) {
-      i++;
-    }
-    return Math.max(1, i - startIndex);
-  };
 
-  // ── Resilient Chunker logic for extremely long or random texts ──
-  const getChunks = (inputText: string): string[] => {
-    const cleanText = inputText.trim();
-    if (!cleanText) return [];
 
-    // Split by sentence terminators
-    const splitRegex = /[^.!?،؟;\n]+[.!?،؟;\n]*/g;
-    const sentences = cleanText.match(splitRegex) || [cleanText];
-    
-    const finalChunks: string[] = [];
-    
-    sentences.forEach(sentence => {
-      const words = sentence.split(/\s+/).filter(w => w.length > 0);
-      if (words.length <= 22) {
-        finalChunks.push(sentence.trim());
-      } else {
-        // If block has no punctuation or is too long, subdivide into 18-word chunks
-        for (let i = 0; i < words.length; i += 18) {
-          const chunkWords = words.slice(i, i + 18);
-          finalChunks.push(chunkWords.join(' '));
-        }
-      }
-    });
-
-    return finalChunks.filter(c => c.length > 0);
-  };
-
-  // ── Arabic Dialect Optimizer (Vowel markings injector) ──
-  const applyArabicOptimization = (inputText: string): string => {
-    if (!optimizeArabic) return inputText;
-    
-    let t = inputText;
-    t = t.replace(/\bبدي\b/g, "بِدِّى");
-    t = t.replace(/\bشو\b/g, "شُو");
-    t = t.replace(/\bعشان\b/g, "عَشَان");
-    t = t.replace(/\bمش\b/g, "مِش");
-    t = t.replace(/\bليش\b/g, "لِيش");
-    t = t.replace(/\bهيك\b/g, "هِيْك");
-    t = t.replace(/\bوين\b/g, "وِين");
-    t = t.replace(/\bشلون\b/g, "شْلُون");
-    t = t.replace(/\bكتير\b/g, "كْتِير");
-    t = t.replace(/\bهاد\b/g, "هَاد");
-    t = t.replace(/\bهادا\b/g, "هَادَا");
-    t = t.replace(/\bهادي\b/g, "هَادِي");
-    t = t.replace(/\bيعني\b/g, "يَعْنِي");
-    t = t.replace(/\bشوفت\b/g, "شُوفِت");
-    t = t.replace(/\bكيف\b/g, "كِيف");
-    t = t.replace(/\bأنا\b/g, "أَنَا");
-    t = t.replace(/\bإلي\b/g, "إِلِي");
-    t = t.replace(/\bإلك\b/g, "إِلَك");
-    t = t.replace(/\bفي\b/g, "فِي");
-    t = t.replace(/\bعلى\b/g, "عَلَى");
-    
-    return t;
-  };
+  const speakCurrentChunkRef = useRef<() => void>(() => {});
 
   const speakCurrentChunk = useCallback(() => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
@@ -424,7 +460,7 @@ export default function App() {
     const voiceObj = voices.find(v => v.name === selectedVoiceName);
     let spokenString = currentChunkText;
     if (voiceObj && voiceObj.lang.startsWith('ar')) {
-      spokenString = applyArabicOptimization(spokenString);
+      spokenString = applyArabicOptimization(spokenString, optimizeArabic);
     }
 
     const utterance = new SpeechSynthesisUtterance(spokenString);
@@ -456,7 +492,7 @@ export default function App() {
     utterance.onend = () => {
       if (isPlayingRef.current && !isPausedRef.current) {
         activeChunkIdxRef.current += 1;
-        speakCurrentChunk();
+        speakCurrentChunkRef.current();
       }
     };
 
@@ -464,12 +500,16 @@ export default function App() {
       console.error('SpeechSynthesisUtterance error:', e);
       if (isPausedRef.current) return;
       activeChunkIdxRef.current += 1;
-      speakCurrentChunk();
+      speakCurrentChunkRef.current();
     };
 
     utteranceRef.current = utterance;
     window.speechSynthesis.speak(utterance);
   }, [text, selectedVoiceName, rate, pitch, volume, voices, optimizeArabic]);
+
+  useEffect(() => {
+    speakCurrentChunkRef.current = speakCurrentChunk;
+  }, [speakCurrentChunk]);
 
   // ── Speech Playback Control ──
   const stopSpeech = useCallback(() => {
@@ -513,7 +553,7 @@ export default function App() {
 
       speakCurrentChunk();
     }
-  }, [text, selectedVoiceName, rate, pitch, volume, voices, isPaused, speakCurrentChunk]);
+  }, [text, isPaused, speakCurrentChunk]);
 
   const pauseSpeech = useCallback(() => {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window && isPlayingRef.current) {
@@ -604,7 +644,14 @@ export default function App() {
 
   // ── Speech Recognition (Voice Dictation) ──
   const startDictation = () => {
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    const SpeechRecognition = (window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionInstance;
+      webkitSpeechRecognition?: new () => SpeechRecognitionInstance;
+    }).SpeechRecognition || (window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionInstance;
+      webkitSpeechRecognition?: new () => SpeechRecognitionInstance;
+    }).webkitSpeechRecognition;
+
     if (!SpeechRecognition) {
       alert("Voice Dictation is not supported in this browser. Please use Google Chrome, Edge, or Safari.");
       return;
@@ -619,13 +666,13 @@ export default function App() {
     recognition.lang = currentVoiceObj ? currentVoiceObj.lang : 'en-US';
 
     recognition.onstart = () => setIsDictating(true);
-    recognition.onerror = (e: any) => {
+    recognition.onerror = (e: SpeechRecognitionErrorEvent) => {
       console.error('Speech recognition error:', e);
       setIsDictating(false);
       alert(`Dictation error: ${e.error}`);
     };
     recognition.onend = () => setIsDictating(false);
-    recognition.onresult = (event: any) => {
+    recognition.onresult = (event: SpeechRecognitionResultEvent) => {
       const transcript = event.results[0][0].transcript;
       setText(prev => prev + (prev ? ' ' : '') + transcript);
     };
@@ -1036,16 +1083,16 @@ export default function App() {
                   <Activity size={14} /> Voice Tone (نبرة الصوت)
                 </label>
                 <div className="grid grid-cols-2 gap-2 bg-black/40 p-1 rounded-lg">
-                  {[
+                  {([
                     { id: 'balanced', label: 'Balanced', labelAr: 'متزن ⚖️' },
                     { id: 'formal', label: 'Formal', labelAr: 'رسمي 👔' },
                     { id: 'warm', label: 'Warm', labelAr: 'دافئ ☕' },
                     { id: 'energetic', label: 'Energetic', labelAr: 'حيوي ⚡' }
-                  ].map((t) => (
+                  ] as const).map((t) => (
                     <button
                       key={t.id}
                       className={`py-1.5 px-2 rounded-md text-[11px] font-semibold transition-all ${voiceTone === t.id ? 'bg-white/10 text-white shadow-sm font-bold' : 'text-gray-500 hover:text-gray-300'}`}
-                      onClick={() => applyVoiceTone(t.id as any)}
+                      onClick={() => applyVoiceTone(t.id)}
                     >
                       {t.labelAr}
                     </button>
@@ -1151,11 +1198,11 @@ export default function App() {
                 <Scaling size={16} className="text-gray-500" /> Text Scale
               </span>
               <div className="grid grid-cols-3 gap-2 bg-black/40 p-1 rounded-lg">
-                {['normal', 'large', 'extra-large'].map((sz) => (
+                {(['normal', 'large', 'extra-large'] as const).map((sz) => (
                   <button
                     key={sz}
                     className={`py-2 rounded-md text-xs font-bold transition-all ${fontSize === sz ? 'bg-white/10 text-white shadow-sm' : 'text-gray-500 hover:text-black'}`}
-                    onClick={() => setFontSize(sz as any)}
+                    onClick={() => setFontSize(sz)}
                   >
                     {sz === 'normal' ? 'Aa' : sz === 'large' ? 'Aa+' : 'Aa++'}
                   </button>
