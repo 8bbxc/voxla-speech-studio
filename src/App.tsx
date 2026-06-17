@@ -789,7 +789,7 @@ export default function App() {
 
             {/* Social Links Desktop */}
             <div className="hidden lg:flex items-center gap-5 text-[11px] font-semibold uppercase tracking-wider text-gray-400">
-              <a href="https://github.com/8bbxc" target="_blank" rel="noopener noreferrer" className="hover:text-black flex items-center gap-2 transition-colors">
+              <a href="https://github.com/8bbxc/voxla-speech-studio" target="_blank" rel="noopener noreferrer" className="hover:text-black flex items-center gap-2 transition-colors">
                 <GithubIcon className="w-4 h-4" /> Github
               </a>
               <a href="https://instagram.com/eng.yazan46" target="_blank" rel="noopener noreferrer" className="hover:text-black flex items-center gap-2 transition-colors">
